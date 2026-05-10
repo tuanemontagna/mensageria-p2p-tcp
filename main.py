@@ -3,10 +3,6 @@ import threading
 import json
 import os 
 from datetime import datetime  
-
-# -----------------------------
-# Imports da biblioteca Rich
-# -----------------------------
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -14,7 +10,7 @@ from rich.prompt import Prompt
 
 console = Console()
 
-def limpar_tela():
+def limparTela():
     os.system('cls' if os.name == 'nt' else 'clear')
 
 class ChatNode:
@@ -32,10 +28,7 @@ class ChatNode:
 
         print(f"{self.nome} rodando em {ip}:{porta}")
 
-    # -----------------------------
-    # Criar mensagem 
-    # -----------------------------
-    def criar_mensagem(self, destino, texto, encaminhado=False):
+    def criarMensagem(self, destino, texto, encaminhado=False):
         return json.dumps({
             "timestamp": str(datetime.now()),
             "remetente": {
@@ -48,12 +41,9 @@ class ChatNode:
             "encaminhado": encaminhado
         })
 
-    # -----------------------------
-    # Enviar
-    # -----------------------------
     def enviar(self, destino, texto, encaminhado=False):
         ip, porta = self.vizinhos[destino]
-        msg_str = self.criar_mensagem(destino, texto, encaminhado)
+        msg_str = self.criarMensagem(destino, texto, encaminhado)
         self.socket.sendto(msg_str.encode(), (ip, porta))
         
         msg_dict = json.loads(msg_str)
@@ -61,9 +51,6 @@ class ChatNode:
             self.historico[destino] = []
         self.historico[destino].append(msg_dict)
 
-    # -----------------------------
-    # Receber
-    # -----------------------------
     def ouvir(self):
         while True:
             try:
@@ -89,11 +76,8 @@ class ChatNode:
             except Exception as e:
                 console.print(f"\n[bold red][Erro na escuta][/bold red] {e}")
 
-    # -----------------------------
-    # Mostrar conversas
-    # -----------------------------
-    def ver_conversas(self, encaminhando=False):
-        limpar_tela()
+    def verConversas(self, encaminhando=False):
+        limparTela()
         
         if not self.historico:
             console.print(Panel("[yellow]Nenhuma mensagem recebida ou enviada ainda.[/yellow]", title="Suas Conversas", border_style="yellow"))
@@ -126,12 +110,9 @@ class ChatNode:
         else:
             Prompt.ask("\n[bold yellow]Pressione ENTER para escolher o contato...[/bold yellow]")
 
-    # -----------------------------
-    # Encaminhar mensagem 
-    # -----------------------------
     def encaminhar(self):
         
-        self.ver_conversas(encaminhando=True)
+        self.verConversas(encaminhando=True)
 
         if not self.historico:
             return
@@ -168,12 +149,9 @@ class ChatNode:
         self.enviar(destino, novo_texto, True)
         Prompt.ask(f"[bold green]Mensagem encaminhada com sucesso para {destino}![/bold green] Pressione ENTER...")
 
-    # -----------------------------
-    # Menu
-    # -----------------------------
     def menu(self):
         while True:
-            limpar_tela()
+            limparTela()
             
             menu_texto = (
                 " ✉️ 1 - Enviar mensagem\n"
@@ -187,7 +165,7 @@ class ChatNode:
             op = Prompt.ask("\n[bold yellow]Escolha uma opção[/bold yellow]", choices=["1", "2", "3", "4"], show_choices=False)
 
             if op == "1":
-                limpar_tela()
+                limparTela()
                 console.print(Panel("Escolha um destinatário abaixo:", title="[bold green]Enviar Mensagem[/bold green]", border_style="green"))
                 
                 for v in self.vizinhos:
@@ -203,7 +181,7 @@ class ChatNode:
                 Prompt.ask(f"[bold green]Mensagem enviada com sucesso![/bold green] Pressione ENTER para voltar...")
 
             elif op == "2":
-                self.ver_conversas()
+                self.verConversas()
 
             elif op == "3":
                 self.encaminhar()
@@ -213,11 +191,9 @@ class ChatNode:
                 break
 
 
-# -----------------------------
-# Configuração inicial
-# -----------------------------
 
-limpar_tela()
+# Configuração inicial
+limparTela()
 console.print(Panel("[bold magenta]INICIALIZANDO NÓ P2P[/bold magenta]", expand=False))
 
 nome = Prompt.ask("[bold cyan]Quem é você?[/bold cyan]")
@@ -231,7 +207,6 @@ vizinhos = {
     "Frida Kahlo": ("127.0.0.1", 5555),
 }
 
-# caso a pessoa digite um nome que não está na lista
 if nome in vizinhos:
     vizinhos.pop(nome)
 
@@ -243,4 +218,4 @@ thread.daemon = True
 thread.start()
 
 # iniciar menu
-node.menu()
+node.menu() 
