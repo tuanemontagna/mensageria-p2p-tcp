@@ -12,15 +12,31 @@ import random
 import heapq
 from datetime import datetime
 
+from rich.console import Console
+from rich.table import Table
+from rich.panel import Panel
+from rich.rule import Rule
+from rich import box
+
+console = Console()
+
 DROP_PROB = 0.10    # probabilidade de descarte por roteador
 ACK_TIMEOUT = 2.0   # segundos até retransmissão
 MAX_RETRIES = 10    # tentativas máximas por mensagem
 
 
+# ── Helpers visuais ───────────────────────────────────────────────
+
+def _ts():
+    return datetime.now().strftime("%H:%M:%S")
+
+def log_event(icon, style, label, msg):
+    console.print(f"[dim]{_ts()}[/dim]  {icon} [bold {style}]{label}[/bold {style}]  {msg}")
+
+
 # ── Carregamento de configuração ──────────────────────────────────
 
 def load_roteador_config(path="roteador.config"):
-    """Retorna {id: (ip, porta)} a partir de roteador.config"""
     nodes = {}
     with open(path) as f:
         for line in f:
@@ -33,7 +49,6 @@ def load_roteador_config(path="roteador.config"):
 
 
 def load_enlaces_config(path="enlaces.config"):
-    """Retorna grafo não-direcionado {id: [(custo, vizinho)]} a partir de enlaces.config"""
     graph = {}
     with open(path) as f:
         for line in f:
@@ -68,10 +83,6 @@ def dijkstra(graph, src, all_nodes):
 
 
 def build_forwarding_table(prev, src, all_nodes):
-    """
-    Para cada destino, encontra o primeiro salto na rota mais curta
-    percorrendo o array prev de Dijkstra de trás para frente.
-    """
     fwd = {}
     for dst in all_nodes:
         if dst == src:
@@ -117,9 +128,9 @@ class Router:
         self.logger = Logger(node_id)
         self._seq = 0
         self._seq_lock = threading.Lock()
-        self._pending = {}           # seq -> threading.Event
+        self._pending = {}
         self._pending_lock = threading.Lock()
-        self._delivered = set()      # (src_id, seq) já entregues — evita duplicatas
+        self._delivered = set()
         self._delivered_lock = threading.Lock()
 
     def _next_seq(self):
@@ -138,10 +149,10 @@ class Router:
 
     def send_message(self, dst_id, payload):
         if len(payload) > 100:
-            print("Mensagem excede 100 caracteres.")
+            console.print("[bold red]Erro:[/bold red] Mensagem excede 100 caracteres.")
             return
         if dst_id not in self.fwd_table:
-            print(f"Destino {dst_id} inacessível a partir deste nó.")
+            console.print(f"[bold red]Erro:[/bold red] Destino [cyan]{dst_id}[/cyan] inacessível a partir deste nó.")
             return
 
         seq = self._next_seq()
@@ -159,34 +170,37 @@ class Router:
 
         try:
             for attempt in range(1, MAX_RETRIES + 1):
-                print(
-                    f"Roteador {self.id} enviando mensagem "
-                    f"(Seq: {seq}) para o destino {dst_id} "
-                    f"[tentativa {attempt}]"
+                log_event(
+                    "->", "yellow",
+                    "ENVIANDO",
+                    f"seq=[bold]{seq}[/bold]  dst=[cyan]{dst_id}[/cyan]  "
+                    f"tentativa=[magenta]{attempt}/{MAX_RETRIES}[/magenta]  "
+                    f"msg=[italic]\"{payload}\"[/italic]"
                 )
                 self._send_raw(pkt, self.fwd_table[dst_id])
-                self.logger.log(
-                    "ENVIADA",
-                    f"Seq={seq} dst={dst_id} tentativa={attempt} payload='{payload}'"
-                )
+                self.logger.log("ENVIADA", f"Seq={seq} dst={dst_id} tentativa={attempt} payload='{payload}'")
 
                 if evt.wait(timeout=ACK_TIMEOUT):
-                    print(
-                        f"Roteador {self.id}: ACK recebido — "
-                        f"Seq {seq} entregue ao destino {dst_id}."
+                    log_event(
+                        "✓", "green",
+                        "CONFIRMADO",
+                        f"seq=[bold]{seq}[/bold]  dst=[cyan]{dst_id}[/cyan]  entregue com sucesso"
                     )
                     return
 
-                print(f"Roteador {self.id}: timeout Seq {seq}, reenviando...")
+                log_event(
+                    "~", "dark_orange",
+                    "TIMEOUT  ",
+                    f"seq=[bold]{seq}[/bold]  aguardando ACK... reenviando"
+                )
 
-            print(
-                f"Roteador {self.id}: Seq {seq} não confirmado "
-                f"após {MAX_RETRIES} tentativas."
+            log_event(
+                "✗", "red",
+                "FALHA    ",
+                f"seq=[bold]{seq}[/bold]  dst=[cyan]{dst_id}[/cyan]  "
+                f"sem confirmação após [bold]{MAX_RETRIES}[/bold] tentativas"
             )
-            self.logger.log(
-                "ENVIADA",
-                f"Seq={seq} dst={dst_id} FALHOU após {MAX_RETRIES} tentativas"
-            )
+            self.logger.log("ENVIADA", f"Seq={seq} dst={dst_id} FALHOU após {MAX_RETRIES} tentativas")
         finally:
             with self._pending_lock:
                 self._pending.pop(seq, None)
@@ -199,9 +213,10 @@ class Router:
         dst_id = pkt["dst_id"]
 
         if self._drop():
-            print(
-                f"Roteador {self.id}: [DESCARTE] "
-                f"Seq={seq} src={src_id} dst={dst_id}"
+            log_event(
+                "x", "red",
+                "DESCARTE ",
+                f"seq=[bold]{seq}[/bold]  src=[cyan]{src_id}[/cyan]  dst=[cyan]{dst_id}[/cyan]"
             )
             self.logger.log("DESCARTE", f"Seq={seq} src={src_id} dst={dst_id}")
             return
@@ -214,14 +229,13 @@ class Router:
                     self._delivered.add(key)
 
             if not is_dup:
-                print(
-                    f"Roteador {self.id}: [RECEBIDA] "
-                    f"(Seq: {seq}) de {src_id}: '{pkt['payload']}'"
+                log_event(
+                    "v", "green",
+                    "RECEBIDA ",
+                    f"seq=[bold]{seq}[/bold]  src=[cyan]{src_id}[/cyan]  "
+                    f"msg=[italic]\"{pkt['payload']}\"[/italic]"
                 )
-                self.logger.log(
-                    "RECEBIDA",
-                    f"Seq={seq} src={src_id} payload='{pkt['payload']}'"
-                )
+                self.logger.log("RECEBIDA", f"Seq={seq} src={src_id} payload='{pkt['payload']}'")
 
             # Sempre envia ACK (inclusive para duplicatas) para o remetente parar de reenviar
             self._send_ack(seq, src_id)
@@ -229,16 +243,16 @@ class Router:
         else:
             next_hop = self.fwd_table.get(dst_id)
             if next_hop is None:
-                return  # rota desconhecida, descarta silenciosamente
+                return
 
-            print(
-                f"Roteador {self.id} encaminhando mensagem "
-                f"(Seq: {seq}) para o destino {dst_id}"
+            log_event(
+                ">>", "blue",
+                "ENCAMINHA",
+                f"Roteador [bold]{self.id}[/bold] encaminhando mensagem "
+                f"(Seq: [bold]{seq}[/bold]) para o destino [cyan]{dst_id}[/cyan]  "
+                f"next_hop=[magenta]{next_hop}[/magenta]"
             )
-            self.logger.log(
-                "ENCAMINHADA",
-                f"Seq={seq} src={src_id} dst={dst_id} next_hop={next_hop}"
-            )
+            self.logger.log("ENCAMINHADA", f"Seq={seq} src={src_id} dst={dst_id} next_hop={next_hop}")
             self._send_raw(pkt, next_hop)
 
     def _send_ack(self, seq, dst_id):
@@ -264,7 +278,7 @@ class Router:
             except json.JSONDecodeError:
                 pass
             except Exception as e:
-                print(f"[ERRO listener] {e}", file=sys.stderr)
+                console.print(f"[red][ERRO listener][/red] {e}", file=sys.stderr)
 
     # ── Interface ─────────────────────────────────────────────────
 
@@ -273,73 +287,79 @@ class Router:
         self._print_table()
 
     def _print_table(self):
-        try:
-            from rich.table import Table
-            from rich.console import Console
-            c = Console()
-            t = Table(
-                title=f"Tabela de Encaminhamento — Roteador {self.id}",
-                border_style="blue",
-            )
-            t.add_column("Destino", style="cyan", justify="center")
-            t.add_column("Próximo Salto", style="green", justify="center")
-            t.add_column("Custo Total", style="yellow", justify="center")
-            for dst in sorted(self.fwd_table):
-                cost = self.dist.get(dst, "?")
-                t.add_row(str(dst), str(self.fwd_table[dst]), str(cost))
-            c.print(t)
-        except ImportError:
-            print(f"\nTabela de Encaminhamento — Roteador {self.id}")
-            for dst in sorted(self.fwd_table):
-                print(f"  dst={dst}  next_hop={self.fwd_table[dst]}  custo={self.dist.get(dst)}")
+        ip, port = self.nodes[self.id]
+        console.print()
+        console.print(Panel(
+            f"[bold cyan]Roteador {self.id}[/bold cyan]  |  "
+            f"[dim]{ip}:{port}[/dim]",
+            title="[bold blue]Rede P2P — Stop-and-Wait[/bold blue]",
+            border_style="blue",
+            expand=False,
+        ))
+
+        t = Table(
+            title=f"Tabela de Encaminhamento",
+            border_style="blue",
+            box=box.ROUNDED,
+            show_lines=True,
+        )
+        t.add_column("Destino", style="cyan", justify="center")
+        t.add_column("Próximo Salto", style="green", justify="center")
+        t.add_column("Custo Total", style="yellow", justify="center")
+        for dst in sorted(self.fwd_table):
+            cost = self.dist.get(dst, "?")
+            t.add_row(str(dst), str(self.fwd_table[dst]), str(cost))
+        console.print(t)
+        console.print()
 
     def menu(self):
-        try:
-            from rich.console import Console
-            pr = Console().print
-        except ImportError:
-            pr = print
-
         while True:
-            pr(f"\n[bold]Roteador {self.id}[/bold]")
-            pr("  1 - Enviar mensagem")
-            pr("  2 - Sair")
-            op = input(">>> ").strip()
+            console.print(Rule(f"[bold blue]Roteador {self.id}[/bold blue]", style="blue"))
+            console.print("  [bold cyan]1[/bold cyan]  Enviar mensagem")
+            console.print("  [bold cyan]2[/bold cyan]  Sair")
+            console.print()
+
+            op = console.input("[bold blue]>>>[/bold blue] ").strip()
+
             if op == "1":
                 try:
-                    dst = int(input("ID do destino: ").strip())
+                    dst_raw = console.input("[cyan]ID do destino:[/cyan] ").strip()
+                    dst = int(dst_raw)
                 except ValueError:
-                    print("ID inválido.")
+                    console.print("[red]ID inválido.[/red]")
                     continue
                 if dst not in self.nodes or dst == self.id:
-                    print("Destino inválido.")
+                    console.print("[red]Destino inválido.[/red]")
                     continue
-                msg = input("Mensagem (máx 100 chars): ").strip()
+                msg = console.input("[cyan]Mensagem (máx 100 chars):[/cyan] ").strip()
+                console.print()
                 self.send_message(dst, msg)
+                console.input("\n[dim]Pressione ENTER para voltar ao menu...[/dim]")
+
             elif op == "2":
                 break
             else:
-                print("Opção inválida.")
+                console.print("[red]Opção inválida.[/red]")
 
 
 # ── Ponto de entrada ─────────────────────────────────────────────
 
 def main():
     if len(sys.argv) != 2:
-        print("Uso: python roteador.py <ID>")
+        console.print("[red]Uso:[/red] python roteador.py <ID>")
         sys.exit(1)
 
     try:
         node_id = int(sys.argv[1])
     except ValueError:
-        print("ID deve ser um inteiro.")
+        console.print("[red]ID deve ser um inteiro.[/red]")
         sys.exit(1)
 
     nodes = load_roteador_config()
     graph = load_enlaces_config()
 
     if node_id not in nodes:
-        print(f"ID {node_id} não encontrado em roteador.config")
+        console.print(f"[red]ID {node_id} não encontrado em roteador.config[/red]")
         sys.exit(1)
 
     router = Router(node_id, nodes, graph)
@@ -347,7 +367,9 @@ def main():
     try:
         router.menu()
     except KeyboardInterrupt:
-        print(f"\nRoteador {node_id} encerrado.")
+        pass
+    finally:
+        console.print(f"\n[dim]Roteador {node_id} encerrado.[/dim]")
 
 
 if __name__ == "__main__":
